@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import {
-  mapSubscriber, fetchSubscriber, createRevenueCatService,
+  revenueCatConfig, mapSubscriber, fetchSubscriber, createRevenueCatService,
   canRetainAccessDuringOutage
 } from '../services/revenuecat.service.js';
 import {
@@ -76,6 +76,87 @@ test('missing optional fields and uppercase trial are tolerated', () => {
   assert.equal(mapped.status, 'trialing');
   assert.equal(mapped.store, null);
   assert.equal(mapped.isSandbox, false);
+});
+
+test('Test Store subscriber (trial and active) maps with configured entitlement id and sandbox flag', () => {
+  const testStoreConfig = {
+    apiKey: 'fixture-key',
+    entitlementId: 'My Dream Board Premium',
+    monthlyProductIds: [],
+    annualProductIds: []
+  };
+  const testStoreCustomer = ({ product, period, store, isSandbox }) => ({
+    subscriber: {
+      entitlements: {
+        'My Dream Board Premium': {
+          product_identifier: product,
+          expires_date: FUTURE,
+          purchase_date: PAST
+        }
+      },
+      subscriptions: {
+        [product]: {
+          expires_date: FUTURE,
+          period_type: period,
+          store,
+          ...(isSandbox !== undefined ? { is_sandbox: isSandbox } : {}),
+          unsubscribe_detected_at: null,
+          billing_issues_detected_at: null
+        }
+      }
+    }
+  });
+
+  const trialMapped = mapSubscriber(
+    testStoreCustomer({ product: 'test_store_monthly', period: 'trial', store: 'TEST_STORE' }),
+    testStoreConfig,
+    NOW
+  );
+  assert.equal(trialMapped.tier, 'premium');
+  assert.equal(trialMapped.status, 'trialing');
+  assert.equal(trialMapped.billingPeriod, 'monthly');
+  assert.equal(trialMapped.store, null);
+  assert.equal(trialMapped.isSandbox, true);
+  assert.equal(trialMapped.autoRenew, true);
+  assert.deepEqual(trialMapped.trialEndsAt, new Date(FUTURE));
+  assert.equal(trialMapped.expiresAt, null);
+
+  for (const storeValue of ['test_store', 'TEST_STORE']) {
+    const activeMapped = mapSubscriber(
+      testStoreCustomer({ product: 'test_store_yearly', period: 'normal', store: storeValue, isSandbox: false }),
+      testStoreConfig,
+      NOW
+    );
+    assert.equal(activeMapped.tier, 'premium');
+    assert.equal(activeMapped.status, 'active');
+    assert.equal(activeMapped.billingPeriod, 'annual');
+    assert.equal(activeMapped.store, null);
+    assert.equal(activeMapped.isSandbox, true);
+    assert.equal(activeMapped.autoRenew, true);
+    assert.equal(activeMapped.trialEndsAt, null);
+    assert.deepEqual(activeMapped.expiresAt, new Date(FUTURE));
+  }
+
+  const unknownStoreMapped = mapSubscriber(
+    testStoreCustomer({ product: 'test_store_monthly', period: 'normal', store: 'stripe', isSandbox: false }),
+    testStoreConfig,
+    NOW
+  );
+  assert.equal(unknownStoreMapped.status, 'active');
+  assert.equal(unknownStoreMapped.store, null);
+  assert.equal(unknownStoreMapped.isSandbox, false);
+
+  const prevEntitlement = process.env.REVENUECAT_ENTITLEMENT_ID;
+  try {
+    delete process.env.REVENUECAT_ENTITLEMENT_ID;
+    assert.equal(revenueCatConfig().entitlementId, '');
+    assert.equal(mapSubscriber(customer(), revenueCatConfig(), NOW).status, 'none');
+    process.env.REVENUECAT_ENTITLEMENT_ID = 'My Dream Board Premium';
+    assert.equal(revenueCatConfig().entitlementId, 'My Dream Board Premium');
+  } finally {
+    if (prevEntitlement === undefined) delete process.env.REVENUECAT_ENTITLEMENT_ID;
+    else process.env.REVENUECAT_ENTITLEMENT_ID = prevEntitlement;
+  }
 });
 
 test('fetch uses the server credential and app user id; rejects malformed/provider error responses', async () => {

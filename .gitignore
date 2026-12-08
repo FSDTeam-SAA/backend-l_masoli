@@ -1,3 +1,4 @@
 node_modules
 .email-preview/
 config.bat
+.env

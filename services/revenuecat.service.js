@@ -11,14 +11,15 @@ const productIds = (value) => (value || '').split(',').map((id) => id.trim()).fi
 
 export const revenueCatConfig = () => ({
   apiKey: (process.env.REVENUECAT_SECRET_API_KEY || '').trim(),
-  entitlementId: process.env.REVENUECAT_ENTITLEMENT_ID || 'premium',
+  entitlementId: (process.env.REVENUECAT_ENTITLEMENT_ID || '').trim(),
   monthlyProductIds: productIds(process.env.REVENUECAT_MONTHLY_PRODUCT_IDS),
   annualProductIds: productIds(process.env.REVENUECAT_ANNUAL_PRODUCT_IDS)
 });
 
 export const mapSubscriber = (payload, config = revenueCatConfig(), now = new Date()) => {
   const subscriber = payload?.subscriber || {};
-  const entitlement = subscriber.entitlements?.[config.entitlementId];
+  const entitlementId = (config.entitlementId || '').trim();
+  const entitlement = entitlementId ? subscriber.entitlements?.[entitlementId] : null;
   const base = {
     source: 'revenuecat', tier: 'free', status: 'none', billingPeriod: null,
     startedAt: null, trialEndsAt: null, expiresAt: null, store: null,
@@ -43,6 +44,8 @@ export const mapSubscriber = (payload, config = revenueCatConfig(), now = new Da
   const billingPeriod = (config.annualProductIds || []).includes(productId) ? 'annual'
     : (config.monthlyProductIds || []).includes(productId) ? 'monthly'
       : /annual|yearly/i.test(productId || '') ? 'annual' : 'monthly';
+  const normalizedStore = String(details.store || '').trim().toLowerCase();
+  const isTestStore = normalizedStore === 'test_store';
   return {
     ...base,
     tier: 'premium', status: trial ? 'trialing' : expired ? 'expired' : 'active',
@@ -50,8 +53,8 @@ export const mapSubscriber = (payload, config = revenueCatConfig(), now = new Da
     startedAt: date(entitlement.purchase_date || details.purchase_date || details.original_purchase_date),
     trialEndsAt: trial ? (invalidExpiry ? new Date(0) : expiry) : null,
     expiresAt: trial ? null : expiry,
-    store: ['app_store', 'play_store'].includes(details.store) ? details.store : null,
-    isSandbox: details.is_sandbox === true,
+    store: ['app_store', 'play_store'].includes(normalizedStore) ? normalizedStore : null,
+    isSandbox: details.is_sandbox === true || isTestStore,
     autoRenew: !expired && !details.unsubscribe_detected_at && Object.keys(purchase).length > 0,
     billingIssue: Boolean(details.billing_issues_detected_at)
   };
@@ -121,15 +124,17 @@ export const createRevenueCatService = ({
     if (inFlight.has(id)) return inFlight.get(id);
     const operation = (async () => {
       const settings = config();
+      const entitlementId = (settings.entitlementId || '').trim();
       // No provider call, attempt/failure write, or state mapping without a
-      // server key. Explicit sync still returns the current plan snapshot.
-      if (!settings.apiKey?.trim()) return loadUser(id);
+      // server key and configured entitlement id. Explicit sync still returns
+      // the current plan snapshot.
+      if (!settings.apiKey?.trim() || !entitlementId) return loadUser(id);
       const now = clock();
       const user = throttle ? await claimRefresh(id, now) : await loadUser(id);
       if (!user) return throttle ? loadUser(id) : null;
       try {
         const payload = await fetchCustomer(id, { config: settings });
-        const entitlement = payload?.subscriber?.entitlements?.[settings.entitlementId];
+        const entitlement = payload?.subscriber?.entitlements?.[entitlementId];
         const hasEntitlement = entitlement != null && typeof entitlement === 'object' && !Array.isArray(entitlement);
         // Milestone 1 demo/legacy state is not evidence of an RC purchase.
         // Only a matching, verified entitlement authorizes that migration.
@@ -149,7 +154,8 @@ export const createRevenueCatService = ({
 
   const refreshUserSubscription = async (user, { maxAgeMs = null } = {}) => {
     const subscription = user.subscription || {};
-    if (!config().apiKey?.trim()) return user;
+    const settings = config();
+    if (!settings.apiKey?.trim() || !settings.entitlementId?.trim()) return user;
     const now = clock().getTime();
     const expiry = subscriptionExpiry(subscription)?.getTime();
     const nearingExpiry = ['trialing', 'active'].includes(subscription.status) &&
