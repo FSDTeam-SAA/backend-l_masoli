@@ -1,3 +1,6 @@
 node_modules
 .email-preview/
+
+# env files (secrets) - restored after malware removed the rule
+!.env.example
 config.bat
