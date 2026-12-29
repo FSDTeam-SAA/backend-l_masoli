@@ -180,3 +180,7 @@ export const MAX_BOARD_IMAGES_PER_UPLOAD = 10;
 export const MAX_IMAGES_PER_DREAM = 10;
 
 export const MAX_FILES_PER_UPLOAD = 30;
+
+// Self-service account deletion: the account can be restored by signing in
+// within this window; after it, jobs/accountPurge.job.js erases it for good.
+export const ACCOUNT_RESTORE_DAYS = 14;

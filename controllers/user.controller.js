@@ -7,9 +7,11 @@ import pick from '../utils/pick.js';
 import QueryBuilder from '../utils/QueryBuilder.js';
 import User from '../models/user.model.js';
 import Goal from '../models/goal.model.js';
+import DeviceToken from '../models/deviceToken.model.js';
 import env from '../config/env.js';
 import { uploadToCloudinary, deleteFromCloudinary, toImagePayload } from '../utils/cloudinary.js';
 import {
+  ACCOUNT_RESTORE_DAYS,
   BILLING_PERIOD,
   CLOUDINARY_FOLDERS,
   GOAL_STATUS,
@@ -232,12 +234,18 @@ export const deleteMe = catchAsync(async (req, res) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, 'Password is incorrect');
   }
 
+  // Email is kept as-is so the owner can restore by signing in within
+  // ACCOUNT_RESTORE_DAYS; jobs/accountPurge.job.js erases it afterwards.
   user.isDeleted = true;
   user.deletedAt = new Date();
-  user.email = `deleted_${user._id}_${user.email}`;
   await user.save();
 
-  await revokeAllRefreshTokens(user._id);
+  await Promise.all([revokeAllRefreshTokens(user._id), DeviceToken.deleteMany({ user: user._id })]);
 
-  sendResponse(res, { message: 'Your account has been deleted' });
+  const restoreUntil = dayjs(user.deletedAt).add(ACCOUNT_RESTORE_DAYS, 'day').toDate();
+
+  sendResponse(res, {
+    message: `Your account has been scheduled for deletion. Sign in within ${ACCOUNT_RESTORE_DAYS} days to restore it.`,
+    data: { restoreUntil }
+  });
 });

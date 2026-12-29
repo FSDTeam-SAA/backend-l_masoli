@@ -5,7 +5,8 @@ import sendResponse from '../utils/sendResponse.js';
 import env from '../config/env.js';
 import User from '../models/user.model.js';
 import DeviceToken from '../models/deviceToken.model.js';
-import { OTP_TYPE, USER_STATUS, ACTIVITY_TYPE, ROLES } from '../constants/index.js';
+import { OTP_TYPE, USER_STATUS, ACTIVITY_TYPE, ROLES, ACCOUNT_RESTORE_DAYS } from '../constants/index.js';
+import { addDays } from '../utils/dateHelper.js';
 import { createAuthTokens, signResetToken, verifyRefreshToken, verifyResetToken } from '../utils/token.js';
 import { sendPasswordChangedEmail, sendWelcomeEmail } from '../utils/email.js';
 import { logActivity } from '../services/activity.service.js';
@@ -55,6 +56,13 @@ export const register = catchAsync(async (req, res) => {
   const userName = req.body.userName || [firstName, lastName].filter(Boolean).join(' ');
 
   const existing = await User.findOne({ email });
+
+  if (existing && existing.isDeleted && existing.isEmailVerified) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      'This account is scheduled for deletion. Sign in with your password to restore it'
+    );
+  }
 
   if (existing && existing.isEmailVerified) {
     throw new ApiError(StatusCodes.CONFLICT, 'An account with this email already exists');
@@ -127,10 +135,22 @@ export const verifyEmail = catchAsync(async (req, res) => {
 export const login = catchAsync(async (req, res) => {
   const { email, password, deviceToken, platform, timezone } = req.body;
 
-  const user = await User.findOne({ email, isDeleted: false }).select('+password');
+  const user = await User.findOne({ email }).select('+password');
 
-  if (!user || !(await user.comparePassword(password))) {
+  // A deleted account is only reachable inside its restoration window; past
+  // it (or for admin deletions without deletedAt) it behaves as nonexistent.
+  const restorable =
+    user?.isDeleted && user.deletedAt && user.deletedAt > addDays(new Date(), -ACCOUNT_RESTORE_DAYS);
+
+  if (!user || (user.isDeleted && !restorable) || !(await user.comparePassword(password))) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, 'Incorrect email or password');
+  }
+
+  // Signing in with the correct password during the window restores it.
+  const restored = Boolean(restorable);
+  if (restored) {
+    user.isDeleted = false;
+    user.deletedAt = null;
   }
 
   if (!user.isEmailVerified) {
@@ -159,8 +179,8 @@ export const login = catchAsync(async (req, res) => {
   await logActivity({ user, type: ACTIVITY_TYPE.LOGIN });
 
   sendResponse(res, {
-    message: 'Signed in successfully',
-    data: { user: publicUser(user), ...tokens }
+    message: restored ? 'Welcome back! Your account has been restored' : 'Signed in successfully',
+    data: { user: publicUser(user), restored, ...tokens }
   });
 });
 
